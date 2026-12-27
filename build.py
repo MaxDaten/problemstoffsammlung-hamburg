@@ -34,6 +34,9 @@ def main():
         sys.exit("ERROR: closing </script> for schedule-data not found")
     html = html[:body_start] + blob + html[j:]
 
+    if "--embed" in sys.argv:  # keep index.html itself usable via file://
+        (ROOT / "index.html").write_text(html, encoding="utf-8")
+
     OUT.mkdir(exist_ok=True)
     (OUT / "index.html").write_text(html, encoding="utf-8")
     # 404 fallback + nojekyll keep Pages from touching anything

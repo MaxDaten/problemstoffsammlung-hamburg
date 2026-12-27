@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Parse the Hamburg Problemstoffsammlung 2026 PDF into structured JSON.
+"""Parse a year's Hamburg Problemstoffsammlung PDF into structured JSON.
+
+Usage: parse.py YEAR   (reads schedule.pdf; normally run through update.py)
 
 Strategy: work at the word level using geometry, not reconstructed line text.
 Two columns split by x; rows clustered by vertical center; within a row sorted
@@ -13,7 +15,9 @@ import sys
 
 import pdfplumber
 
-YEAR = 2026
+YEAR = int(sys.argv[1]) if len(sys.argv) > 1 else datetime.date.today().year
+SOURCE = ("https://files.stadtreinigung.hamburg/website/download/PDF/"
+          f"Auszug_INFO_Mobile_Problemstoffsammlung_{YEAR}.pdf")
 # Mo.=0 .. So.=6, matching datetime.date.weekday(). The source PDF occasionally
 # misprints a weekday (e.g. Korachstr. 04.12.2026 is labelled "Mi." but is a
 # Friday); we recompute it from the ISO date so the displayed weekday is correct.
@@ -153,6 +157,9 @@ def is_district(text):
 NOISE = {"TERMINE", "FÜR", "DIE", "STADTTEILE", "ABHOLZEITEN", "Uhr"}
 
 
+printed = []  # (weekday printed in the PDF, weekday computed for YEAR)
+
+
 def parse(pdf_path):
     tokens = tokenize(pdf_path)
     districts = []  # list of {name, locations:[{name, appts:[{date,slot,weekday}]}]}
@@ -225,6 +232,7 @@ def parse(pdf_path):
             weekday = WEEKDAY_ABBR[datetime.date(YEAR, int(mm), int(dd)).weekday()]
             appt = {"date": iso, "day": f"{dd}.{mm}.", "weekday": weekday,
                     "slot": slot}
+            printed.append((pending_wday, weekday))
             if cur_location is not None:
                 cur_location["appts"].append(appt)
             pending_wday = None
@@ -247,15 +255,17 @@ def parse(pdf_path):
 # Two appointments whose trailing time-symbol wraps onto an adjacent row, making
 # them geometrically ambiguous. Values taken from the authoritative pdftotext
 # -layout rendering. Keyed by (location-name substring, day). If a key ever stops
-# matching, a warning prints so the table can be re-derived for a new PDF.
+# matching, a warning prints. Each PDF needs its own table, hence the year.
 OVERRIDES = {
-    ("Rahweg 62", "30.10."): "13:30–15:00",   # ▲
-    ("Brauhausstieg", "11.11."): "14:30–16:00",  # ★
+    2026: {
+        ("Rahweg 62", "30.10."): "13:30–15:00",   # ▲
+        ("Brauhausstieg", "11.11."): "14:30–16:00",  # ★
+    },
 }
 
 
 def apply_overrides(locations):
-    for (frag, day), slot in OVERRIDES.items():
+    for (frag, day), slot in OVERRIDES.get(YEAR, {}).items():
         hit = False
         for loc in locations:
             if frag in loc["name"]:
@@ -282,7 +292,26 @@ def main():
     noslot = sum(1 for l in locations for a in l["appts"] if not a["slot"])
     print(f"districts={len(districts)} locations={len(locations)} "
           f"appointments={nappt} missing_slot={noslot}", file=sys.stderr)
-    json.dump({"year": YEAR, "symbols": SYMBOLS, "locations": locations},
+    # Refuse data that would mislead people. The printed weekdays prove the PDF belongs to
+    # YEAR: a few are misprinted, but against the wrong year nearly all of them are off.
+    wrong = sum(1 for p, c in printed if p != c)
+    problems = []
+    if not nappt:
+        problems.append("no appointments found")
+    if wrong > nappt * 0.05:
+        problems.append(f"{wrong} of {nappt} weekdays don't fit {YEAR}: wrong year or new layout")
+    if noslot:
+        problems.append(f"{noslot} appointments without a time: add them to OVERRIDES[{YEAR}]")
+        for l in locations:
+            for a in l["appts"]:
+                if not a["slot"]:
+                    print(f"  no time: {l['name']} {a['day']}", file=sys.stderr)
+    empty = [l["name"] for l in locations if not l["appts"]]
+    if empty:
+        problems.append(f"places without dates: {empty}")
+    if problems:
+        sys.exit("ERROR: " + "; ".join(problems))
+    json.dump({"year": YEAR, "source": SOURCE, "symbols": SYMBOLS, "locations": locations},
               open("schedule.json", "w"), ensure_ascii=False, indent=2)
     # also print district + location summary for QA
     for d in districts:
