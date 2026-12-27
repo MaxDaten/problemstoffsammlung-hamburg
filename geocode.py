@@ -14,7 +14,7 @@ import time
 import urllib.parse
 import urllib.request
 
-UA = "hh-problemstoffsammlung-map/1.0 (https://github.com/; maxdaten@gmail.com)"
+UA = "hh-problemstoffsammlung-map/1.0 (+https://github.com/MaxDaten/problemstoffsammlung-hamburg)"
 CACHE_FILE = "geocode_cache.json"
 NOISE = [
     "Marktfläche", "Markt fläche", "Depotcontainer", "HVV-Haltestelle",
