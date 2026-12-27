@@ -18,8 +18,9 @@ OpenStreetMap-Karte.
 - Seitenleiste mit Suche (Straße/Stadtteil), Stadtteil-Filter, **Zeitraum-Filter**
   (Schnellwahl 1 Woche / 1 Monat oder freie Von–Bis-Auswahl), „Nur kommende
   Termine“ und „Standort in meiner Nähe“ (Geolocation → nächster Standort).
-- Liste sortiert nach nächstem Termin, synchron mit der Karte.
-- **In den Kalender** (`.ics`): einzelner Termin oder alle Termine eines
+- Liste als Fahrplan: nach Tag gruppiert, mit Uhrzeit, synchron mit der Karte.
+- Nach dem letzten Termin des Jahres weist die Seite darauf hin und verlinkt die Recyclinghöfe.
+- **In den Kalender** (`.ics`): einzelner Termin oder alle kommenden Termine eines
   Standorts; mit Europe/Berlin-Zeitzone, für Google/Apple/Outlook.
 - **Drei Sprachen**: Deutsch, English und **Deutsch (Leichte Sprache)** –
   automatisch nach Systemsprache, manuell umschaltbar (Auswahl wird gemerkt).
@@ -41,19 +42,17 @@ einbettet).
 
 ## Daten neu erzeugen
 
-Die Daten werden in zwei Schritten aus dem PDF gewonnen:
+Sobald die Stadtreinigung den Plan für ein neues Jahr veröffentlicht:
 
 ```sh
-# 1) PDF -> schedule.json  (Geometrie-basiertes Parsing, braucht pdfplumber)
-nix-shell -p "python3.withPackages(ps: [ps.pdfplumber])" --run "python3 parse.py"
-
-# 2) Adressen geokodieren -> data.json  (OSM Nominatim, 1 Anfrage/Sek., gecacht)
-python3 geocode.py
+nix-shell -p "python3.withPackages(ps: [ps.pdfplumber])" --run "python3 update.py 2027"
 ```
 
-`data.json` ist anschließend in `index.html` eingebettet (minifiziertes JSON im
-`<script id="schedule-data">`). Nach einer Datenaktualisierung den Inhalt von
-`data.json` dort ersetzen.
+`update.py` lädt das PDF, liest es aus (`parse.py`), ergänzt Koordinaten (`geocode.py`, OSM
+Nominatim, 1 Anfrage/Sek., gecacht), baut die Seite (`build.py`) und listet neue und
+weggefallene Standorte. Es bricht ab, wenn das PDF noch fehlt, die Wochentage nicht zum Jahr
+passen oder eine Uhrzeit fehlt (dann in `OVERRIDES` in `parse.py` nachtragen). Jahr und
+PDF-Link auf der Seite kommen aus `data.json`.
 
 ### Wie das Parsing funktioniert
 

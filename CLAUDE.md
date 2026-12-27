@@ -3,14 +3,15 @@
 Interactive OpenStreetMap view of Hamburg's **Mobile Problemstoffsammlung 2026**
 (mobile hazardous-waste collection) schedule, parsed from a hard-to-read two-column PDF.
 
-- `parse.py` — PDF → `schedule.json` (geometry-based parsing; needs `pdfplumber` via
-  `nix-shell -p "python3.withPackages(ps: [ps.pdfplumber])" --run "python3 parse.py"`).
+- `update.py YEAR` — new season in one step: download, parse, geocode, build. Refuses a missing PDF.
+- `parse.py YEAR` — PDF → `schedule.json` (geometry-based parsing; needs `pdfplumber` via
+  `nix-shell -p "python3.withPackages(ps: [ps.pdfplumber])" --run "python3 parse.py 2026"`).
 - `geocode.py` — geocodes addresses via OSM Nominatim (serial, 1 req/s, cached) → `data.json`.
 - `index.html` — self-contained site (Leaflet + markercluster, data embedded inline). DE / EN /
   Deutsch Leichte Sprache; date-range filter; add-to-calendar (.ics). Single source of truth
   for data is `data.json`; `build.py` injects it into `index.html` for deploy.
-- `uat/run.mjs` — Playwright UAT (desktop 1280 + iPhone 393×852), 68 checks. Run locally:
-  `node uat/run.mjs <url>` (needs `npm i`; serve the site first, see gotcha below).
+- `uat/run.mjs` — Playwright UAT (desktop 1280 + iPhone 393×852, and the page after the last date). Parts run in
+  parallel; run one with `node uat/run.mjs <url> desktop|iphone|over` (needs `npm i`; serve the site first, see gotcha below).
 - CI: `.github/workflows/deploy.yml` — runs the UAT as a **pre-deploy gate** (against the
   built `_site`; a red UAT skips deploy) and a **post-deploy smoke** (against the live URL),
   then deploys to GitHub Pages on push. Live: https://maxdaten.github.io/problemstoffsammlung-hamburg/
@@ -39,8 +40,8 @@ Three words: **dependable, plain-spoken, Hanseatic**. Authority through clarity,
 **Technical, neutral** civic look (not editorial) — restrained, utilitarian, high craft.
 - Type: a single **neutral sans, Public Sans** across the whole UI; hierarchy from weight +
   size, **no serif display** (Spectral was tried and removed). Tabular numerals for data.
-- Dates: **compact green "status pills"** (kept from the previous version) — green chip
-  `Di. 23.06.2026` + muted grey time; grey pill for past/done. Not oversized display type.
+- List: a **timetable** grouped by day, start time first; a green pill ("morgen", "in 3 Tagen") only
+  for days within 14 days. Sentence case, nothing readable below 13px. Not oversized display type.
 - Theme: **auto (follow system)** + manual toggle, with a genuine purpose-built dark variant.
 - Color: Stadtreinigung **red (~#e2001a)** as a rare accent over tinted **OKLCH** neutrals
   (60-30-10); no pure #000/#fff; status never color-only.
@@ -95,7 +96,7 @@ building (`esc`, formatters, `CAL_ICON`, glyph helpers) go ABOVE the marker loop
   steal the following appointments. The legend block also leaks (filter tokens with `=` /
   time-ranges). Pages 2 & 4 sometimes glue date+symbol into one token ("13.01.■,").
 - Two appointments have a symbol that wraps to the next row and can't be matched geometrically
-  → a tiny `OVERRIDES` table (Rahweg 30.10→▲, Brauhausstieg 11.11→★) that self-warns if a key
+  → a tiny `OVERRIDES` table per year (2026: Rahweg 30.10→▲, Brauhausstieg 11.11→★) that self-warns if a key
   stops matching (so a new PDF surfaces stale overrides).
 - Extraction was validated against the PDF (13-entry diagnostic sample + Stüffelring anchor): correct.
 
@@ -111,8 +112,14 @@ building (`esc`, formatters, `CAL_ICON`, glyph helpers) go ABOVE the marker loop
   re-wire its calendar buttons manually (`wireCalButtons`).
 - `render()` rebuilds the cluster (`clearLayers`+`addLayers`) to keep filters in sync, which
   also **closes any open popup** (a language/filter change closes it — acceptable).
-- Marker status = colour **+ glyph**: soon=check, later=**dot** (NOT a dash — dash-in-circle
+- Marker status = colour **+ glyph**: soon=clock (a check read as "done"), later=**dot** (NOT a dash — dash-in-circle
   reads as a no-entry road sign), done=cross. Clusters coloured by aggregate (soon>later>done).
+
+### Year and season
+- Never write a year into `index.html`: strings use `{y}` / `{y1}`, filled from `data.json`.
+- After the last date `SEASON_OVER` shows the notice, lists every place and hides period filters.
+- The UAT pins the clock with `clock.install`. `setFixedTime` freezes Leaflet's animations: tiles
+  stay invisible and popups open cut off.
 
 ### Theme
 - Resolved **before first paint** by a tiny inline `<head>` script (reads localStorage

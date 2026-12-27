@@ -1,9 +1,16 @@
 // Headless UAT for the Problemstoffsammlung map. Runs against a URL (built site
 // pre-deploy, or the live URL post-deploy) at desktop (1280) and iPhone (393×852).
-// Exits non-zero on any failed check. Usage: node uat/run.mjs [url]
+// Exits non-zero on any failed check. Usage: node uat/run.mjs [url] [desktop|iphone|over]
+// The page clock is pinned: in season for the main runs, after the last date for "over".
 import { chromium } from "playwright";
+import { readFileSync } from "node:fs";
 
 const BASE = process.argv[2] || process.env.UAT_URL || "http://localhost:8731/index.html";
+const ONLY = process.argv[3];
+const DATA = JSON.parse(readFileSync(new URL("../data.json", import.meta.url), "utf8"));
+const PLACES = DATA.locations.length;
+const IN_SEASON = new Date(`${DATA.year}-03-02T09:00:00+01:00`);
+const AFTER_SEASON = new Date(`${DATA.year}-12-31T09:00:00+01:00`);
 const results = [];
 let failed = 0;
 function check(name, cond, detail) {
@@ -41,6 +48,7 @@ async function run(viewport, label, mobile) {
     viewport,
     acceptDownloads: true,
     userAgent: UA,
+    timezoneId: "Europe/Berlin",
     ...(mobile ? { isMobile: true, hasTouch: true } : {}),
   });
   const page = await ctx.newPage();
@@ -48,11 +56,16 @@ async function run(viewport, label, mobile) {
   page.on("console", (m) => { if (m.type() === "error" && !NETWORK_NOISE.test(m.text())) errors.push(m.text()); });
   page.on("pageerror", (e) => errors.push(String(e)));
 
+  await page.clock.install({ time: IN_SEASON });
   await gotoWithRetry(page, BASE);
-  await page.waitForSelector(".loc-card", { timeout: 20000 });
+  await page.waitForSelector(".loc-card", { state: "attached", timeout: 20000 });
 
   // --- core / data ---
-  check(`${label}: 158 location cards`, (await page.locator(".loc-card").count()) === 158);
+  check(`${label}: a card for every place`, (await page.locator(".loc-card").count()) === PLACES);
+  check(`${label}: season notice hidden in season`, !(await page.locator("#notice").isVisible()));
+  check(`${label}: title carries the data year`, (await page.title()).includes(String(DATA.year)));
+  check(`${label}: no unfilled {y} placeholder`, !(await page.evaluate(() => /\{y1?\}/.test(document.body.innerText))));
+  check(`${label}: list grouped by day`, (await page.locator(".day").count()) > 5);
   check(`${label}: markers rendered`, (await page.locator(".leaflet-marker-icon").count()) > 0);
   check(`${label}: no horizontal overflow`,
     !(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)));
@@ -66,7 +79,10 @@ async function run(viewport, label, mobile) {
   // On mobile the controls + list live in a collapsed bottom sheet — open it before
   // interacting, and verify the legend pill no longer overlaps the sheet controls.
   if (mobile) {
-    await page.click("#sidebarToggle");
+    check(`${label}: search reachable on closed sheet`, await page.evaluate(() => {
+      const b = document.getElementById("search").getBoundingClientRect();
+      return b.bottom <= innerHeight && document.elementFromPoint(b.x + 60, b.y + 20).id === "search"; }));
+    await page.click(".sheet-handle-btn");
     await page.waitForTimeout(350);
     check(`${label}: bottom sheet opens`,
       await page.evaluate(() => document.body.classList.contains("sheet-open")));
@@ -99,6 +115,7 @@ async function run(viewport, label, mobile) {
   check(`${label}: count badge matches card count (unfiltered)`,
     (await countBold()) === (await cardCount()), `badge=${await countBold()} cards=${await cardCount()}`);
 
+  await page.click("#moreFilters summary");
   // --- district select filter ---
   const distOpt = await page.evaluate(() => {
     const sel = document.getElementById("district");
@@ -119,8 +136,8 @@ async function run(viewport, label, mobile) {
     check(`${label}: district filter count badge == option count`,
       (await countBold()) === distOpt.count, `badge=${await countBold()} opt=${distOpt.count}`);
     const allMatch = await page.evaluate((d) =>
-      Array.from(document.querySelectorAll(".loc-card .lc-district"))
-        .every((e) => e.textContent.trim() === d), distOpt.value);
+      Array.from(document.querySelectorAll(".loc-card"))
+        .every((e) => e.dataset.district === d), distOpt.value);
     check(`${label}: all visible cards match selected district`, allMatch, distOpt.value);
     // reset district filter
     await page.selectOption("#district", "");
@@ -178,6 +195,13 @@ async function run(viewport, label, mobile) {
   const to1m = await page.evaluate(() => document.getElementById("toDate").value);
   check(`${label}: 1m chip toDate clamped to data max`, !toMax || to1m <= toMax,
     `to=${to1m} max=${toMax}`);
+  // the list shows the date that matched the range, not the place's next date overall
+  await page.fill("#fromDate", `${DATA.year}-10-01`);
+  await page.fill("#toDate", toMax);
+  await page.waitForTimeout(200);
+  check(`${label}: range filter lists dates inside the range`, await page.evaluate(() =>
+    document.querySelectorAll(".day").length > 5 &&
+    Array.from(document.querySelectorAll(".day")).every((d) => /Oktober|November|Dezember|October|December/.test(d.textContent))));
   // back to "Alle" so the rest of the run sees the full dataset.
   await page.click('.chip[data-range="all"]');
   await waitFiltered();
@@ -198,7 +222,7 @@ async function run(viewport, label, mobile) {
 
   // --- popup last: it flies the map and (on mobile) closes the sheet ---
   if (mobile && !(await page.evaluate(() => document.body.classList.contains("sheet-open")))) {
-    await page.click("#sidebarToggle"); await page.waitForTimeout(300);
+    await page.click(".sheet-handle-btn"); await page.waitForTimeout(300);
   }
   await page.locator(".loc-card").first().click();
   await page.waitForSelector(".p-appt.next", { timeout: 10000 });
@@ -217,6 +241,7 @@ async function run(viewport, label, mobile) {
     const stream = await download.createReadStream();
     let ics = "";
     for await (const chunk of stream) ics += chunk.toString("utf8");
+    ics = ics.replace(/\r\n /g, ""); // unfold long lines (RFC 5545) before matching
     const checks = [
       ["VCALENDAR header", /^BEGIN:VCALENDAR\r\n/.test(ics)],
       ["VCALENDAR footer", /END:VCALENDAR\s*$/.test(ics)],
@@ -234,9 +259,33 @@ async function run(viewport, label, mobile) {
   await ctx.close();
 }
 
+// After the last date of the year the page must explain itself instead of showing nothing.
+async function runOver(viewport, label) {
+  const ctx = await browser.newContext({ viewport, userAgent: UA, locale: "de-DE", timezoneId: "Europe/Berlin" });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await page.clock.install({ time: AFTER_SEASON });
+  await gotoWithRetry(page, BASE);
+  await page.waitForSelector(".loc-card", { state: "attached", timeout: 20000 });
+  const notice = await page.locator("#notice").innerText();
+  check(`${label}: notice names both years`, notice.includes(String(DATA.year)) && notice.includes(String(DATA.year + 1)), notice);
+  check(`${label}: every place still listed`, (await page.locator(".loc-card").count()) === PLACES);
+  check(`${label}: period chips hidden`, !(await page.locator(".chips").isVisible()));
+  check(`${label}: no horizontal overflow`,
+    !(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)));
+  check(`${label}: no page errors`, errors.length === 0, errors.join(" | "));
+  await ctx.close();
+}
+
 try {
-  await run(DESKTOP, "desktop-1280", false);
-  await run(IPHONE, "iphone-393", true);
+  const jobs = {
+    desktop: () => run(DESKTOP, "desktop-1280", false),
+    iphone: () => run(IPHONE, "iphone-393", true),
+    over: async () => { await runOver(DESKTOP, "over-1280"); await runOver({ width: 393, height: 852 }, "over-393"); },
+  };
+  if (ONLY && !jobs[ONLY]) throw new Error(`unknown part: ${ONLY}`);
+  await Promise.all((ONLY ? [ONLY] : Object.keys(jobs)).map((k) => jobs[k]()));
 } finally {
   await browser.close();
 }
